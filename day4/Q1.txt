@@ -75,11 +75,11 @@ void fw_main(void) {
     float after_5_down_end  = TOTAL_TRAVEL_MM - (5.0f * STEP_SIZE_MM);
 
     /* 6. Print the 5 Console Outputs */
-    printf("<t:i> <m:fw> [1] Initial heigth above ground: %.1f mm\n", startup_height_mm);
-    printf("<t:i> <m:fw> [2] Remaining upward travel from initial position: %.1f mm\n", max_rise_mm);
-    printf("<t:i> <m:fw> [3] Height after 5 steps down from initial: %.1f mm\n", after_5_down_init);
-    printf("<t:i> <m:fw> [4] Steps to raise pen 10 mm from home: %d steps\n", steps_for_10mm);
-    printf("<t:i> <m:fw> [5] : %.1f mm : %d)\n", 
+    printf("<t:i> <m:fw> Initial height above ground: %.1f mm\n", startup_height_mm);
+    printf("<t:i> <m:fw> Remaining upward travel from initial position: %.1f mm\n", max_rise_mm);
+    printf("<t:i> <m:fw> Height after five steps down from initial position: %.1f mm\n", after_5_down_init);
+    printf("<t:i> <m:fw> Steps to raise the pen 10 mm from home: %d \n", steps_for_10mm);
+    printf("<t:i> <m:fw> Height after five steps down from end: %.1f mm \n", 
            after_5_down_end, home_to_end_pulses);
 
     /* Keep firmware running and allow simulation time to advance */
