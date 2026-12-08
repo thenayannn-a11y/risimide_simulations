@@ -1,0 +1,89 @@
+#include "halo.h"
+
+#define printf sim_printf
+extern int sim_printf(const char* fmt, ...);
+
+/* GPIO Register Addresses */
+#define GPIO_DIR_REG  0x40000000
+#define GPIO_IN_REG   0x40000004
+#define GPIO_OUT_REG  0x40000008
+
+/* Pin Bitmasks */
+#define PIN_ENABLE    0x01  /* GPIO 0: Output */
+#define PIN_DIR       0x02  /* GPIO 1: Output (1 = END, 0 = HOME) */
+#define PIN_STEP      0x04  /* GPIO 2: Output (Rising edge steps) */
+#define PIN_HOME      0x08  /* GPIO 3: Input  (1 = At Home / Ground) */
+#define PIN_END       0x10  /* GPIO 4: Input  (1 = At End / Top) */
+
+/* Actuator Specifications */
+#define STEP_SIZE_MM      1.0f
+#define TOTAL_TRAVEL_MM   18.5f
+
+/* Helper function to generate a single step pulse */
+void pulse_step(uint32_t base_out) {
+    WRITE_REGISTER(GPIO_OUT_REG, base_out | PIN_STEP);  /* STEP High (Rising Edge) */
+    delay_us(20);
+    WRITE_REGISTER(GPIO_OUT_REG, base_out);             /* STEP Low */
+    delay_us(200);
+}
+
+void fw_main(void) {
+    /* 1. Configure GPIO 0-2 as outputs (0x07) and GPIO 3-4 as inputs */
+    WRITE_REGISTER(GPIO_DIR_REG, 0x07);
+
+    /* 2. Move toward HOME (DIR = 0, ENABLE = 1) to find startup height */
+    uint32_t dir_home = PIN_ENABLE; 
+    WRITE_REGISTER(GPIO_OUT_REG, dir_home);
+    delay_us(20);
+
+    int steps_to_home = 0;
+    while (!(READ_REGISTER(GPIO_IN_REG) & PIN_HOME) && steps_to_home < 50) {
+        pulse_step(dir_home);
+        steps_to_home++;
+    }
+
+    /* 3. Move from HOME to END (DIR = 1, ENABLE = 1) to count total pulses */
+    uint32_t dir_end = PIN_ENABLE | PIN_DIR;
+    WRITE_REGISTER(GPIO_OUT_REG, dir_end);
+    delay_us(20);
+
+    int home_to_end_pulses = 0;
+    while (!(READ_REGISTER(GPIO_IN_REG) & PIN_END) && home_to_end_pulses < 50) {
+        pulse_step(dir_end);
+        home_to_end_pulses++;
+    }
+
+    /* 4. Physically move down 5 steps from END to verify Q1.5 */
+    WRITE_REGISTER(GPIO_OUT_REG, dir_home);
+    delay_us(20);
+    for (int i = 0; i < 5; i++) {
+        if (!(READ_REGISTER(GPIO_IN_REG) & PIN_HOME)) {
+            pulse_step(dir_home);
+        }
+    }
+
+    /* 5. Calculate answers based on sensor readings & specifications */
+    float startup_height_mm = steps_to_home * STEP_SIZE_MM;
+    float max_rise_mm       = TOTAL_TRAVEL_MM - startup_height_mm;
+    
+    float after_5_down_init = startup_height_mm - (5.0f * STEP_SIZE_MM);
+    if (after_5_down_init < 0.0f) {
+        after_5_down_init = 0.0f; /* Clamped at ground (HOME) */
+    }
+
+    int steps_for_10mm      = (int)(10.0f / STEP_SIZE_MM);
+    float after_5_down_end  = TOTAL_TRAVEL_MM - (5.0f * STEP_SIZE_MM);
+
+    /* 6. Print the 5 Console Outputs */
+    printf("<t:i> <m:fw> [1] Initial heigth above ground: %.1f mm\n", startup_height_mm);
+    printf("<t:i> <m:fw> [2] Remaining upward travel from initial position: %.1f mm\n", max_rise_mm);
+    printf("<t:i> <m:fw> [3] Height after 5 steps down from initial: %.1f mm\n", after_5_down_init);
+    printf("<t:i> <m:fw> [4] Steps to raise pen 10 mm from home: %d steps\n", steps_for_10mm);
+    printf("<t:i> <m:fw> [5] : %.1f mm : %d)\n", 
+           after_5_down_end, home_to_end_pulses);
+
+    /* Keep firmware running and allow simulation time to advance */
+    while (1) {
+        delay_us(10);
+    }
+}
