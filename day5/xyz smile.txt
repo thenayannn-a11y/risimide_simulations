@@ -1,6 +1,10 @@
 #include "halo.h"
 #include <math.h>
 
+#define printf sim_printf
+extern int sim_printf(const char *fmt, ...);
+
+/* GPIO registers */
 #define GPIO0_DIR 0x40000000
 #define GPIO0_IN  0x40000004
 #define GPIO0_OUT 0x40000008
@@ -9,293 +13,214 @@
 #define GPIO1_IN  0x40000404
 #define GPIO1_OUT 0x40000408
 
+/* X-axis pins (GPIO0) */
 #define X_ENABLE (1 << 0)
 #define X_DIR    (1 << 1)
 #define X_STEP   (1 << 2)
 #define X_HOME   (1 << 3)
 #define X_END    (1 << 4)
 
-#define Y_ENABLE (1 << 5)
-#define Y_DIR    (1 << 6)
-#define Y_STEP   (1 << 7)
+/* Y-axis pen pins (GPIO0) */
+#define Y_ENABLE   (1 << 5)
+#define Y_DIR      (1 << 6)
+#define Y_STEP_PIN (1 << 7)
 
+/* Z-axis pins (GPIO1) */
 #define Z_ENABLE (1 << 2)
 #define Z_DIR    (1 << 3)
 #define Z_STEP   (1 << 4)
 #define Z_HOME   (1 << 5)
 #define Z_END    (1 << 6)
 
-#define Y_HOME (1 << 0)
-#define Y_END  (1 << 1)
+#define Y_UP_DIR     Y_DIR
+#define Y_DOWN_DIR   0
+#define Y_LIFT_STEPS 5
 
-#define PI 3.14159265
-#define CX 600
-#define CZ 500
+#define STEPS_PER_CM 100
+#define MAX_STEPS    20000
+#define PI           3.14159265f
 
-#define FACE_R 100
-#define EYE_R 8
-#define POINTS 180
+int cur_x = 0, cur_z = 0;
 
-#define DIR_END 1
-#define DIR_HOME 0
-
-unsigned int out0 = 0;
-unsigned int out1 = 0;
-
-int xpos = 0;
-int zpos = 0;
-
-/* Motor delay */
-void motor_delay(void)
+void delay(void)
 {
-    delay_us(10);
+    volatile int i;
+    for (i = 0; i < 100; i++);
 }
 
-/* Move X and Z together */
-void move_relative(int dx, int dz)
+void step_x(int direction)
 {
-    int ax = abs(dx);
-    int az = abs(dz);
-
-    int sx = (dx >= 0) ? 1 : -1;
-    int sz = (dz >= 0) ? 1 : -1;
-
-    int total = (ax > az) ? ax : az;
-    int xa = 0, za = 0;
-    int i;
-
-    if(total == 0)
-        return;
-
-    if(sx > 0)
-        out0 |= X_DIR;
-    else
-        out0 &= ~X_DIR;
-
-    if(sz > 0)
-        out1 |= Z_DIR;
-    else
-        out1 &= ~Z_DIR;
-
-    WRITE_REGISTER(GPIO0_OUT, out0);
-    WRITE_REGISTER(GPIO1_OUT, out1);
-
-    for(i = 0; i < total; i++)
-    {
-        int xs = 0, zs = 0;
-
-        xa += ax;
-        za += az;
-
-        if(xa >= total)
-        {
-            xa -= total;
-            xs = 1;
-        }
-
-        if(za >= total)
-        {
-            za -= total;
-            zs = 1;
-        }
-
-        if(xs)
-        {
-            unsigned int s = READ_REGISTER(GPIO0_IN);
-
-            if((sx < 0 && (s & X_HOME)) ||
-               (sx > 0 && (s & X_END)))
-                break;
-
-            out0 |= X_STEP;
-            WRITE_REGISTER(GPIO0_OUT, out0);
-        }
-
-        if(zs)
-        {
-            unsigned int s = READ_REGISTER(GPIO1_IN);
-
-            if((sz < 0 && (s & Z_HOME)) ||
-               (sz > 0 && (s & Z_END)))
-                break;
-
-            out1 |= Z_STEP;
-            WRITE_REGISTER(GPIO1_OUT, out1);
-        }
-
-        motor_delay();
-
-        if(xs)
-        {
-            out0 &= ~X_STEP;
-            WRITE_REGISTER(GPIO0_OUT, out0);
-        }
-
-        if(zs)
-        {
-            out1 &= ~Z_STEP;
-            WRITE_REGISTER(GPIO1_OUT, out1);
-        }
-
-        motor_delay();
-    }
-
-    xpos += sx * ax;
-    zpos += sz * az;
+    int base = X_ENABLE | Y_ENABLE | direction;
+    WRITE_REGISTER(GPIO0_OUT, base);
+    delay();
+    WRITE_REGISTER(GPIO0_OUT, base | X_STEP);
+    delay();
+    WRITE_REGISTER(GPIO0_OUT, base);
+    delay();
 }
 
-/* Draw a circle */
-void circle(int cx, int cz, int radius)
+void step_y(int direction)
 {
-    int i;
-    int tx, tz;
-    int oldx = xpos, oldz = zpos;
-    double angle;
-
-    for(i = 0; i <= POINTS; i++)
-    {
-        angle = 2.0 * PI * i / POINTS;
-
-        tx = cx + (int)(radius * cos(angle));
-        tz = cz + (int)(radius * sin(angle));
-
-        move_relative(tx - xpos, tz - zpos);
-    }
+    int base = X_ENABLE | Y_ENABLE | direction;
+    WRITE_REGISTER(GPIO0_OUT, base);
+    delay();
+    WRITE_REGISTER(GPIO0_OUT, base | Y_STEP_PIN);
+    delay();
+    WRITE_REGISTER(GPIO0_OUT, base);
+    delay();
 }
 
-/* Draw the curved mouth */
-void smile(void)
+void step_z(int direction)
 {
-    int i;
-    int tx, tz;
-    double angle;
-
-    for(i = 0; i <= POINTS; i++)
-    {
-        angle = PI + PI * i / POINTS;
-
-        tx = CX + (int)(45 * cos(angle));
-        tz = CZ - 5 + (int)(25 * sin(angle));
-
-        move_relative(tx - xpos, tz - zpos);
-    }
-}
-
-/* Pen control */
-void pen_move(int direction)
-{
-    int i;
-
-    if(direction == DIR_END)
-        out0 |= Y_DIR;
-    else
-        out0 &= ~Y_DIR;
-
-    WRITE_REGISTER(GPIO0_OUT, out0);
-
-    for(i = 0; i < 1000; i++)
-    {
-        unsigned int s = READ_REGISTER(GPIO1_IN);
-
-        if(direction == DIR_END && (s & Y_END))
-            break;
-
-        if(direction == DIR_HOME && (s & Y_HOME))
-            break;
-
-        out0 |= Y_STEP;
-        WRITE_REGISTER(GPIO0_OUT, out0);
-        motor_delay();
-
-        out0 &= ~Y_STEP;
-        WRITE_REGISTER(GPIO0_OUT, out0);
-        motor_delay();
-    }
+    int base = Z_ENABLE | direction;
+    WRITE_REGISTER(GPIO1_OUT, base);
+    delay();
+    WRITE_REGISTER(GPIO1_OUT, base | Z_STEP);
+    delay();
+    WRITE_REGISTER(GPIO1_OUT, base);
+    delay();
 }
 
 void pen_up(void)
 {
-    pen_move(DIR_HOME);
+    int i;
+    for (i = 0; i < Y_LIFT_STEPS; i++)
+        step_y(Y_UP_DIR);
 }
 
 void pen_down(void)
 {
-    pen_move(DIR_END);
+    int i;
+    for (i = 0; i < Y_LIFT_STEPS; i++)
+        step_y(Y_DOWN_DIR);
+}
+
+int home_x(void)
+{
+    int count = 0;
+    while (!(READ_REGISTER(GPIO0_IN) & X_HOME))
+    {
+        if (count >= MAX_STEPS) return 0;
+        step_x(0);
+        count++;
+    }
+    return 1;
+}
+
+int home_z(void)
+{
+    int count = 0;
+    while (!(READ_REGISTER(GPIO1_IN) & Z_HOME))
+    {
+        if (count >= MAX_STEPS) return 0;
+        step_z(0);
+        count++;
+    }
+    return 1;
+}
+
+int move_x(int steps)
+{
+    int count = 0;
+    int total = (steps >= 0) ? steps : -steps;
+    int direction = (steps >= 0) ? X_DIR : 0;
+
+    while (count < total)
+    {
+        if (steps >= 0 && (READ_REGISTER(GPIO0_IN) & X_END))  break;
+        if (steps < 0  && (READ_REGISTER(GPIO0_IN) & X_HOME)) break;
+        step_x(direction);
+        count++;
+    }
+    return (steps >= 0) ? count : -count;
+}
+
+int move_z(int steps)
+{
+    int count = 0;
+    int total = (steps >= 0) ? steps : -steps;
+    int direction = (steps >= 0) ? Z_DIR : 0;
+
+    while (count < total)
+    {
+        if (steps >= 0 && (READ_REGISTER(GPIO1_IN) & Z_END))  break;
+        if (steps < 0  && (READ_REGISTER(GPIO1_IN) & Z_HOME)) break;
+        step_z(direction);
+        count++;
+    }
+    return (steps >= 0) ? count : -count;
+}
+
+int cm_to_steps(float cm)
+{
+    return (int)(cm * STEPS_PER_CM + 0.5f);
+}
+
+int go_to(float x_cm, float z_cm)
+{
+    int tx = cm_to_steps(x_cm);
+    int tz = cm_to_steps(z_cm);
+    int dx = tx - cur_x;
+    int dz = tz - cur_z;
+
+    if (dx != 0 && move_x(dx) != dx) return 0;
+    if (dz != 0 && move_z(dz) != dz) return 0;
+
+    cur_x = tx;
+    cur_z = tz;
+    return 1;
+}
+
+int draw_arc(float cx, float cz, float r, float start_deg, float end_deg, int segs)
+{
+    int i;
+    float a0 = start_deg * (PI / 180.0f);
+
+    pen_up();
+    if (!go_to(cx + r * cosf(a0), cz + r * sinf(a0)))
+        return 0;
+
+    pen_down();
+    for (i = 1; i <= segs; i++)
+    {
+        float deg = start_deg + ((end_deg - start_deg) * i) / segs;
+        float rad = deg * (PI / 180.0f);
+        if (!go_to(cx + r * cosf(rad), cz + r * sinf(rad)))
+        {
+            pen_up();
+            return 0;
+        }
+    }
+    pen_up();
+    return 1;
 }
 
 void fw_main(void)
 {
     WRITE_REGISTER(GPIO0_DIR, 0xE7);
     WRITE_REGISTER(GPIO1_DIR, 0x1C);
+    WRITE_REGISTER(GPIO0_OUT, X_ENABLE | Y_ENABLE);
+    WRITE_REGISTER(GPIO1_OUT, Z_ENABLE);
 
-    out0 = X_ENABLE | Y_ENABLE;
-    out1 = Z_ENABLE;
-
-    WRITE_REGISTER(GPIO0_OUT, out0);
-    WRITE_REGISTER(GPIO1_OUT, out1);
-
-    delay_us(100);
-
-    /* Home X */
-    while(!(READ_REGISTER(GPIO0_IN) & X_HOME))
+    pen_up();
+    if (!home_x() || !home_z())
     {
-        out0 &= ~X_DIR;
-        out0 |= X_STEP;
-        WRITE_REGISTER(GPIO0_OUT, out0);
-        motor_delay();
+        printf("HOME sensor not detected\n");
+        return;
+    }
+    cur_x = 0;
+    cur_z = 0;
 
-        out0 &= ~X_STEP;
-        WRITE_REGISTER(GPIO0_OUT, out0);
-        motor_delay();
+    if (!draw_arc(4.25f, 3.25f, 2.50f,   0.0f, 360.0f, 180) || /* Face */
+        !draw_arc(3.35f, 4.05f, 0.30f,   0.0f, 360.0f,  48) || /* Left eye */
+        !draw_arc(5.15f, 4.05f, 0.30f,   0.0f, 360.0f,  48) || /* Right eye */
+        !draw_arc(4.25f, 3.15f, 1.40f, 200.0f, 340.0f,  60))   /* Smile */
+    {
+        printf("Limit reached. Stopping.\n");
+        return;
     }
 
-    /* Home Z */
-    while(!(READ_REGISTER(GPIO1_IN) & Z_HOME))
-    {
-        out1 &= ~Z_DIR;
-        out1 |= Z_STEP;
-        WRITE_REGISTER(GPIO1_OUT, out1);
-        motor_delay();
-
-        out1 &= ~Z_STEP;
-        WRITE_REGISTER(GPIO1_OUT, out1);
-        motor_delay();
-    }
-
-    /* Home pen */
-    pen_up();
-
-    xpos = 0;
-    zpos = 0;
-
-    /* Move to face centre */
-    move_relative(CX, CZ);
-
-    /* Outer face */
-    pen_down();
-    circle(CX, CZ, FACE_R);
-    pen_up();
-
-    /* Left eye */
-    move_relative(CX - 35 - xpos, CZ + 30 - zpos);
-    pen_down();
-    circle(CX - 35, CZ + 30, EYE_R);
-    pen_up();
-
-    /* Right eye */
-    move_relative(CX + 35 - xpos, CZ + 30 - zpos);
-    pen_down();
-    circle(CX + 35, CZ + 30, EYE_R);
-    pen_up();
-
-    /* Smile */
-    move_relative(CX - 45 - xpos, CZ - 5 - zpos);
-    pen_down();
-    smile();
-    pen_up();
-
-    printf("SMILEY DRAWING COMPLETED!\n");
-
-    while(1)
-        delay_us(10);
+    printf("SMILEY COMPLETED\n");
+    WRITE_REGISTER(GPIO0_OUT, 0);
+    WRITE_REGISTER(GPIO1_OUT, 0);
 }
